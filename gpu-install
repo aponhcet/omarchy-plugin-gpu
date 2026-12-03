@@ -38,6 +38,25 @@ require_snippet() {
   [[ $(grep_fixed "$login_src" "$end" line) -eq 0 ]] || return 1
 }
 
+# Exactly one begin line and one end line, with the end after the begin.
+# Anything else is left untouched, so a missing end cannot discard the rest
+# of the login file.
+marker_pair_ok() {
+  local file=$1
+  local line line_no=0 begin_count=0 end_count=0 begin_at=0 end_at=0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line_no=$((line_no + 1))
+    if [[ $line == "$begin" ]]; then
+      begin_count=$((begin_count + 1))
+      begin_at=$line_no
+    elif [[ $line == "$end" ]]; then
+      end_count=$((end_count + 1))
+      end_at=$line_no
+    fi
+  done <"$file"
+  [[ $begin_count -eq 1 && $end_count -eq 1 && $end_at -gt $begin_at ]]
+}
+
 # Replace target with the bytes on stdin. The temporary file is in the same
 # directory, so the rename is atomic. The RETURN trap removes it if the
 # rename does not happen.
@@ -59,10 +78,11 @@ commit_target() {
 refresh_block() {
   local target=$1
   local mode rendered
+  marker_pair_ok "$target" || return 0
   mode=$(stat -c %a -- "$target")
   rendered=$(mktemp)
   trap 'rm -f -- "$rendered"' RETURN
-  LOGIN_SRC=$login_src awk -v begin="$begin" -v end="$end" '
+  if ! LOGIN_SRC=$login_src awk -v begin="$begin" -v end="$end" '
     BEGIN {
       src = ENVIRON["LOGIN_SRC"]
       while ((getline line < src) > 0) block = block line ORS
@@ -80,7 +100,12 @@ refresh_block() {
     }
     skipping { next }
     { print }
-  ' "$target" >"$rendered"
+    END { if (skipping) exit 3 }
+  ' "$target" >"$rendered"; then
+    rm -f -- "$rendered"
+    trap - RETURN
+    return 0
+  fi
   commit_target "$target" "$mode" <"$rendered"
   rm -f -- "$rendered"
   trap - RETURN
@@ -130,7 +155,9 @@ install_login() {
       return 0
     fi
     if [[ $status -eq 0 ]]; then
-      refresh_block "$target"
+      if marker_pair_ok "$target"; then
+        refresh_block "$target"
+      fi
       return 0
     fi
     status=$(grep_fixed "$target" 'AQ_DRM_DEVICES')
@@ -223,6 +250,31 @@ self_test() {
     cp -a -- "$file" "$root/marked-before"
     run_install
     cmp -s "$file" "$root/marked-before"
+
+    XDG_CONFIG_HOME=$root/missing-end
+    mkdir -p -- "$XDG_CONFIG_HOME/uwsm"
+    file=$XDG_CONFIG_HOME/uwsm/env-hyprland
+    printf 'kept-before\n%s\nOLD\nkept-after\n' "$begin" >"$file"
+    cp -a -- "$file" "$root/missing-end-before"
+    run_install
+    cmp -s "$file" "$root/missing-end-before"
+    [[ $(find "$root/missing-end/uwsm" -name '.env-hyprland.*' | wc -l) -eq 0 ]]
+
+    XDG_CONFIG_HOME=$root/end-first
+    mkdir -p -- "$XDG_CONFIG_HOME/uwsm"
+    file=$XDG_CONFIG_HOME/uwsm/env-hyprland
+    printf 'kept-before\n%s\nOLD\n%s\nkept-after\n' "$end" "$begin" >"$file"
+    cp -a -- "$file" "$root/end-first-before"
+    run_install
+    cmp -s "$file" "$root/end-first-before"
+
+    XDG_CONFIG_HOME=$root/two-begins
+    mkdir -p -- "$XDG_CONFIG_HOME/uwsm"
+    file=$XDG_CONFIG_HOME/uwsm/env-hyprland
+    printf '%s\nOLD\n%s\n%s\nkept-after\n' "$begin" "$end" "$begin" >"$file"
+    cp -a -- "$file" "$root/two-begins-before"
+    run_install
+    cmp -s "$file" "$root/two-begins-before"
 
     XDG_CONFIG_HOME=$root/append
     mkdir -p -- "$XDG_CONFIG_HOME/uwsm"

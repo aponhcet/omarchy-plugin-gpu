@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+A login file that contains the widget's start marker without a matching end marker is left unchanged.
+
 ## 1.6.0
 
 Installing the widget is one command. `omarchy plugin add` is enough: the plugin writes the login rule into `~/.config/uwsm/env-hyprland` when that file does not already choose a desktop GPU.
